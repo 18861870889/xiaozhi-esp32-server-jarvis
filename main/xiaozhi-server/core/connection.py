@@ -17,6 +17,7 @@ from core.utils.util import (
     check_vad_update,
     check_asr_update,
     filter_sensitive_info,
+    summarize_headers_for_log,
 )
 from typing import Dict, Any
 from collections import deque
@@ -102,6 +103,7 @@ class ConnectionHandler:
         self.websocket: websockets.ServerConnection | None = None
         self.headers = None
         self.device_id = None
+        self.trusted_room_id = None
         self.client_ip = None
         self.prompt = None
         self.welcome_msg = None
@@ -109,6 +111,8 @@ class ConnectionHandler:
         self.chat_history_conf = 0
         self.audio_format = "opus"
         self.sample_rate = 24000  # 默认采样率，从客户端 hello 消息中动态更新
+        self.audio_diag_enabled = os.getenv("JARVIS_XIAOZHI_AUDIO_DIAG") == "1"
+        self.audio_diag_frame_count = 0
 
         # 客户端状态相关
         self.client_abort = False
@@ -162,6 +166,7 @@ class ConnectionHandler:
 
         # tts相关变量
         self.sentence_id = None
+        self.tts_ready_event = asyncio.Event()
         # 处理TTS响应没有文本返回
         self.tts_MessageText = ""
 
@@ -209,11 +214,18 @@ class ConnectionHandler:
                 self.client_ip = real_ip.split(",")[0].strip()
             else:
                 self.client_ip = ws.remote_address[0]
+            header_summary = summarize_headers_for_log(self.headers)
             self.logger.bind(tag=TAG).info(
-                f"{self.client_ip} conn - Headers: {self.headers}"
+                f"conn - Header summary: {header_summary}"
             )
 
             self.device_id = self.headers.get("device-id", None)
+            trusted_device_rooms = self.config.get("server", {}).get(
+                "trusted_device_rooms",
+                {},
+            )
+            if isinstance(trusted_device_rooms, dict):
+                self.trusted_room_id = trusted_device_rooms.get(self.device_id)
 
             # 认证通过,继续处理
             self.websocket = ws
@@ -360,6 +372,13 @@ class ConnectionHandler:
             if self.vad is None or self.asr is None:
                 return
 
+            if self.audio_diag_enabled:
+                self.audio_diag_frame_count += 1
+                if self.audio_diag_frame_count == 1 or self.audio_diag_frame_count % 50 == 0:
+                    self.logger.bind(tag=TAG).info(
+                        f"Jarvis audio diag: received {self.audio_diag_frame_count} audio frames, latest={len(message)} bytes, mode={self.client_listen_mode}"
+                    )
+
             # 处理来自MQTT网关的音频包
             if self.conn_from_mqtt_gateway and len(message) >= 16:
                 handled = await self._process_mqtt_audio_message(message)
@@ -486,9 +505,21 @@ class ConnectionHandler:
             if self.tts is None:
                 self.tts = self._initialize_tts()
             # 打开语音合成通道
-            asyncio.run_coroutine_threadsafe(
+            tts_channel_future = asyncio.run_coroutine_threadsafe(
                 self.tts.open_audio_channels(self), self.loop
             )
+
+            def mark_tts_ready(future):
+                try:
+                    future.result()
+                except Exception as error:
+                    self.logger.bind(tag=TAG).error(
+                        f"打开语音合成通道失败: {error}"
+                    )
+                    return
+                self.loop.call_soon_threadsafe(self.tts_ready_event.set)
+
+            tts_channel_future.add_done_callback(mark_tts_ready)
             if self.need_bind:
                 self.bind_completed_event.set()
                 return
@@ -969,6 +1000,7 @@ class ConnectionHandler:
         response_message = []
 
         try:
+            llm_request_kwargs = self._jarvis_llm_request_kwargs()
             # 使用带记忆的对话
             memory_str = None
             # 仅当query非空（代表用户询问）时查询记忆
@@ -986,6 +1018,7 @@ class ConnectionHandler:
                         memory_str, self.config.get("voiceprint", {})
                     ),
                     functions=functions,
+                    **llm_request_kwargs,
                 )
             else:
                 llm_responses = self.llm.response(
@@ -993,6 +1026,7 @@ class ConnectionHandler:
                     self.dialogue.get_llm_dialogue_with_memory(
                         memory_str, self.config.get("voiceprint", {})
                     ),
+                    **llm_request_kwargs,
                 )
         except Exception as e:
             self.logger.bind(tag=TAG).error(f"LLM 处理出错 {query}: {e}")
@@ -1578,6 +1612,57 @@ class ConnectionHandler:
             self.logger.bind(tag=TAG).error(f"超时检查任务出错: {e}")
         finally:
             self.logger.bind(tag=TAG).info("超时检查任务已退出")
+
+    @staticmethod
+    def _safe_llm_header_value(value, *, max_length=256):
+        if not isinstance(value, str):
+            return None
+        normalized = value.strip()
+        if (
+            not normalized
+            or len(normalized) > max_length
+            or "\r" in normalized
+            or "\n" in normalized
+        ):
+            return None
+        try:
+            normalized.encode("ascii")
+        except UnicodeEncodeError:
+            return None
+        return normalized
+
+    def _jarvis_llm_request_kwargs(self):
+        selected_llm = self.config.get("selected_module", {}).get("LLM")
+        if selected_llm != "JarvisLLM" or not getattr(
+            self.llm,
+            "supports_connection_identity_headers",
+            False,
+        ):
+            return {}
+
+        device_id = self._safe_llm_header_value(
+            self.device_id or (self.headers or {}).get("device-id"),
+            max_length=128,
+        )
+        session_id = self._safe_llm_header_value(
+            self.session_id,
+            max_length=128,
+        )
+        if device_id is None or session_id is None:
+            return {}
+
+        request_headers = {
+            "X-Device-Id": device_id,
+            "device-id": device_id,
+            "X-Session-Id": session_id,
+        }
+        room_id = self._safe_llm_header_value(
+            self.trusted_room_id,
+            max_length=128,
+        )
+        if room_id is not None:
+            request_headers["X-Room-Id"] = room_id
+        return {"request_headers": request_headers}
 
     @staticmethod
     def _extract_direct_answer_response(arguments_str):

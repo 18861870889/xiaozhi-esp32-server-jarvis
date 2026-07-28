@@ -5,6 +5,7 @@ import copy
 import wave
 import socket
 import asyncio
+import ipaddress
 import requests
 import subprocess
 import numpy as np
@@ -472,6 +473,114 @@ def check_asr_update(before_config, new_config):
     )
     update_asr = current_asr_type != new_asr_type
     return update_asr
+
+
+_LOGGABLE_HEADER_NAMES = {
+    "accept",
+    "accept-encoding",
+    "connection",
+    "content-length",
+    "content-type",
+    "sec-websocket-extensions",
+    "sec-websocket-version",
+    "upgrade",
+    "user-agent",
+    "x-forwarded-proto",
+}
+_PRIVATE_IDENTIFIER_HEADER_NAMES = {
+    "client-id",
+    "device-id",
+    "endpoint-id",
+    "room-id",
+    "session-id",
+    "user-id",
+    "x-client-id",
+    "x-device-id",
+    "x-endpoint-id",
+    "x-room-id",
+    "x-session-id",
+    "x-user-id",
+}
+_PRIVATE_NETWORK_HEADER_NAMES = {
+    "cf-connecting-ip",
+    "forwarded",
+    "true-client-ip",
+    "x-forwarded-for",
+    "x-real-ip",
+}
+_CREDENTIAL_HEADER_NAMES = {
+    "authorization",
+    "cookie",
+    "proxy-authorization",
+    "sec-websocket-key",
+    "sec-websocket-protocol",
+    "set-cookie",
+}
+_CREDENTIAL_HEADER_FRAGMENTS = {
+    "access-key",
+    "api-key",
+    "apikey",
+    "auth-key",
+    "credential",
+    "secret",
+    "signature",
+    "token",
+}
+_MAC_ADDRESS_PATTERN = re.compile(
+    r"(?i)(?<![0-9a-f])(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}(?![0-9a-f])"
+)
+_IP_ADDRESS_CANDIDATE_PATTERN = re.compile(
+    r"(?<![0-9A-Za-z])(?:\[[0-9A-Za-z:.%_-]+\]|[0-9A-Fa-f:.]+)(?![0-9A-Za-z])"
+)
+
+
+def _redact_ip_address_candidate(match: re.Match) -> str:
+    candidate = match.group(0)
+    normalized = candidate.strip("[]").split("%", 1)[0]
+    if "." not in normalized and ":" not in normalized:
+        return candidate
+    try:
+        ipaddress.ip_address(normalized)
+    except ValueError:
+        return candidate
+    return "<redacted-ip>"
+
+
+def _sanitize_log_header_value(value: Any, *, max_length: int = 256) -> str:
+    text = str(value)
+    text = "".join(character if character.isprintable() else " " for character in text)
+    text = _MAC_ADDRESS_PATTERN.sub("<redacted-id>", text).strip()
+    text = _IP_ADDRESS_CANDIDATE_PATTERN.sub(
+        _redact_ip_address_candidate,
+        text,
+    )
+    if len(text) > max_length:
+        return f"{text[:max_length]}..."
+    return text
+
+
+def summarize_headers_for_log(headers: dict | None) -> dict[str, str]:
+    """Build a diagnostic header summary without mutating the source headers."""
+    if not isinstance(headers, dict):
+        return {}
+
+    summary = {}
+    for raw_name, value in headers.items():
+        name = str(raw_name).strip().lower()
+        if not name:
+            continue
+        if (
+            name in _CREDENTIAL_HEADER_NAMES
+            or any(fragment in name for fragment in _CREDENTIAL_HEADER_FRAGMENTS)
+        ):
+            summary[name] = "<redacted>"
+        elif name in _PRIVATE_IDENTIFIER_HEADER_NAMES:
+            summary[name] = "<redacted-id>"
+        elif name in _PRIVATE_NETWORK_HEADER_NAMES:
+            summary[name] = "<redacted>"
+        elif name in _LOGGABLE_HEADER_NAMES:
+            summary[name] = _sanitize_log_header_value(value)
+    return dict(sorted(summary.items()))
 
 
 def filter_sensitive_info(config: dict) -> dict:

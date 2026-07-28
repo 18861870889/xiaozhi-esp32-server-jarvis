@@ -40,10 +40,17 @@ TAG = __name__
 
 
 class WebSocketServer:
-    def __init__(self, config: dict):
+    def __init__(
+        self,
+        config: dict,
+        connection_registry=None,
+        delivery_service=None,
+    ):
         self.config = config
         self.logger = setup_logging()
         self.config_lock = asyncio.Lock()
+        self.connection_registry = connection_registry
+        self.delivery_service = delivery_service
         modules = initialize_modules(
             self.logger,
             self.config,
@@ -123,11 +130,26 @@ class WebSocketServer:
             self._intent,
             self,  # 传入server实例
         )
+        device_id = dict(websocket.request.headers).get("device-id")
+        if self.connection_registry is not None and device_id:
+            previous = await self.connection_registry.register(device_id, handler)
+            if previous is not None and self.delivery_service is not None:
+                await self.delivery_service.mark_connection_failed(
+                    previous,
+                    "connection_replaced",
+                )
         try:
             await handler.handle_connection(websocket)
         except Exception as e:
             self.logger.bind(tag=TAG).error(f"处理连接时出错: {e}")
         finally:
+            if self.delivery_service is not None:
+                await self.delivery_service.mark_connection_failed(
+                    handler,
+                    "connection_closed",
+                )
+            if self.connection_registry is not None and device_id:
+                await self.connection_registry.unregister(device_id, handler)
             # 强制关闭连接（如果还没有关闭的话）
             try:
                 # 安全地检查WebSocket状态并关闭

@@ -50,6 +50,13 @@ async def sendAudioMessage(conn: "ConnectionHandler", sentenceType, audios, text
     # 通话需要维持speaking状态
     if not conn.calling and sentenceType == SentenceType.LAST:
         await send_tts_message(conn, "stop", None)
+        delivery_service = getattr(
+            getattr(conn, "server", None),
+            "delivery_service",
+            None,
+        )
+        if delivery_service is not None:
+            await delivery_service.mark_dispatched(conn, sentence_id)
         if conn.close_after_chat:
             await conn.close()
 

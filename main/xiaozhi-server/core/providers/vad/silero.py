@@ -35,7 +35,10 @@ class VADProvider(VADProviderBase):
             int(min_silence_duration_ms) if min_silence_duration_ms else 1000
         )
 
-        self.frame_window_threshold = 3
+        frame_window_threshold = config.get("frame_window_threshold", "3")
+        self.frame_window_threshold = (
+            int(frame_window_threshold) if frame_window_threshold else 3
+        )
 
     def _init_connection_state(self, conn):
         """为连接初始化独立的 VAD 状态"""
@@ -73,6 +76,13 @@ class VADProvider(VADProviderBase):
 
                 audio_int16 = np.frombuffer(chunk, dtype=np.int16)
                 audio_float32 = audio_int16.astype(np.float32) / 32768.0
+                if getattr(conn, "audio_diag_enabled", False):
+                    diag_count = getattr(conn, "_vad_diag_count", 0) + 1
+                    conn._vad_diag_count = diag_count
+                    peak = float(np.max(np.abs(audio_float32))) if audio_float32.size else 0.0
+                    rms = float(np.sqrt(np.mean(audio_float32 * audio_float32))) if audio_float32.size else 0.0
+                    conn._vad_diag_max_peak = max(getattr(conn, "_vad_diag_max_peak", 0.0), peak)
+                    conn._vad_diag_sum_rms = getattr(conn, "_vad_diag_sum_rms", 0.0) + rms
                 audio_input = np.concatenate(
                     [conn._vad_context, audio_float32.reshape(1, -1)], axis=1
                 ).astype(np.float32)
@@ -87,6 +97,16 @@ class VADProvider(VADProviderBase):
                 conn._vad_state = state
                 conn._vad_context = audio_input[:, -64:]
                 speech_prob = out.item()
+                if getattr(conn, "audio_diag_enabled", False):
+                    conn._vad_diag_max_prob = max(getattr(conn, "_vad_diag_max_prob", 0.0), float(speech_prob))
+                    if conn._vad_diag_count % 100 == 0:
+                        avg_rms = conn._vad_diag_sum_rms / 100
+                        logger.bind(tag=TAG).info(
+                            f"Jarvis audio diag: VAD stats chunks={conn._vad_diag_count}, max_prob={conn._vad_diag_max_prob:.4f}, max_peak={conn._vad_diag_max_peak:.4f}, avg_rms={avg_rms:.4f}, threshold={self.vad_threshold:.2f}"
+                        )
+                        conn._vad_diag_max_prob = 0.0
+                        conn._vad_diag_max_peak = 0.0
+                        conn._vad_diag_sum_rms = 0.0
 
                 # 双阈值判断
                 if speech_prob >= self.vad_threshold:

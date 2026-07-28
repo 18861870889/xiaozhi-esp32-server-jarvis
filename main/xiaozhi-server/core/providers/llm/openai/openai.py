@@ -19,6 +19,8 @@ THINKING_DISABLED_DOMAINS = {
 
 
 class LLMProvider(LLMProviderBase):
+    supports_connection_identity_headers = True
+
     def __init__(self, config):
         self.model_name = config.get("model_name")
         self.api_key = config.get("api_key")
@@ -88,6 +90,12 @@ class LLMProvider(LLMProviderBase):
                 logger.bind(tag=TAG).info(f"为域名 {domain} 禁用思考模式，参数: {params}")
                 break
 
+    @staticmethod
+    def _apply_request_headers(request_params: dict, request_headers):
+        if not isinstance(request_headers, dict) or not request_headers:
+            return
+        request_params["extra_headers"] = dict(request_headers)
+
     def response(self, session_id, dialogue, **kwargs):
         dialogue = self.normalize_dialogue(dialogue)
 
@@ -111,6 +119,10 @@ class LLMProvider(LLMProviderBase):
 
         # 禁用思考模式
         self._apply_thinking_disabled(request_params)
+        self._apply_request_headers(
+            request_params,
+            kwargs.get("request_headers"),
+        )
 
         responses = self.client.chat.completions.create(**request_params)
 
@@ -157,6 +169,10 @@ class LLMProvider(LLMProviderBase):
 
         # 禁用思考模式
         self._apply_thinking_disabled(request_params)
+        self._apply_request_headers(
+            request_params,
+            kwargs.get("request_headers"),
+        )
 
         stream = self.client.chat.completions.create(**request_params)
 

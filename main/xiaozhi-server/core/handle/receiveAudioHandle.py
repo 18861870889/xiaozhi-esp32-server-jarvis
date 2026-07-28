@@ -17,6 +17,17 @@ TAG = __name__
 async def handleAudioMessage(conn: "ConnectionHandler", audio):
     # 当前片段是否有人说话
     have_voice = conn.vad.is_vad(conn, audio)
+    if getattr(conn, "audio_diag_enabled", False):
+        previous_have_voice = getattr(conn, "audio_diag_previous_have_voice", False)
+        if have_voice and not previous_have_voice:
+            conn.logger.bind(tag=TAG).info(
+                f"Jarvis audio diag: VAD voice started after {getattr(conn, 'audio_diag_frame_count', 0)} frames"
+            )
+        if getattr(conn, "client_voice_stop", False):
+            conn.logger.bind(tag=TAG).info(
+                f"Jarvis audio diag: VAD voice stop, buffered={len(getattr(conn, 'asr_audio', []))} frames"
+            )
+        conn.audio_diag_previous_have_voice = have_voice
     # 如果设备刚刚被唤醒，短暂忽略VAD检测
     if hasattr(conn, "just_woken_up") and conn.just_woken_up:
         have_voice = False

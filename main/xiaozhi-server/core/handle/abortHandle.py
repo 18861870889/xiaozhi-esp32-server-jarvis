@@ -8,6 +8,13 @@ TAG = __name__
 
 async def handleAbortMessage(conn: "ConnectionHandler"):
     conn.logger.bind(tag=TAG).info("Abort message received")
+    delivery_service = getattr(
+        getattr(conn, "server", None),
+        "delivery_service",
+        None,
+    )
+    if delivery_service is not None:
+        await delivery_service.mark_connection_failed(conn, "client_aborted")
     # 设置成打断状态，会自动打断llm、tts任务
     conn.close_after_chat = False
     conn.client_abort = True

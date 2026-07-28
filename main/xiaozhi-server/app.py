@@ -8,6 +8,8 @@ from config.logger import setup_logging
 from core.utils.util import get_local_ip, validate_mcp_endpoint
 from core.http_server import SimpleHttpServer
 from core.websocket_server import WebSocketServer
+from core.delivery import ConnectionRegistry, DeliveryService
+from core.delivery_http_server import DeliveryHttpServer
 from core.utils.util import check_ffmpeg_installed
 from core.utils.gc_manager import get_gc_manager
 
@@ -69,11 +71,30 @@ async def main():
     await gc_manager.start()
 
     # 启动 WebSocket 服务器
-    ws_server = WebSocketServer(config)
+    connection_registry = ConnectionRegistry()
+    delivery_service = DeliveryService(connection_registry)
+    ws_server = WebSocketServer(
+        config,
+        connection_registry=connection_registry,
+        delivery_service=delivery_service,
+    )
     ws_task = asyncio.create_task(ws_server.start())
     # 启动 Simple http 服务器
     ota_server = SimpleHttpServer(config)
     ota_task = asyncio.create_task(ota_server.start())
+    delivery_server = DeliveryHttpServer.from_environment(
+        delivery_service,
+        logger=logger,
+    )
+    delivery_task = (
+        asyncio.create_task(delivery_server.start())
+        if delivery_server is not None
+        else None
+    )
+    if delivery_server is None:
+        logger.bind(tag=TAG).info(
+            "Jarvis delivery API is disabled because JARVIS_DELIVERY_API_KEY is not set"
+        )
 
     read_config_from_api = config.get("read_config_from_api", False)
     port = int(config["server"].get("http_port", 8003))
@@ -135,13 +156,19 @@ async def main():
         ws_task.cancel()
         if ota_task:
             ota_task.cancel()
+        if delivery_task:
+            delivery_task.cancel()
 
         # 等待任务终止（必须加超时）
+        tasks = [stdin_task, ws_task, ota_task]
+        if delivery_task:
+            tasks.append(delivery_task)
         await asyncio.wait(
-            [stdin_task, ws_task, ota_task] if ota_task else [stdin_task, ws_task],
+            tasks,
             timeout=3.0,
             return_when=asyncio.ALL_COMPLETED,
         )
+        await delivery_service.close()
         print("服务器已关闭，程序退出。")
 
 

@@ -84,6 +84,10 @@ class ASRProviderBase(ABC):
     async def handle_voice_stop(self, conn: "ConnectionHandler", asr_audio_task: List[bytes]):
         """并行处理ASR和声纹识别"""
         try:
+            if getattr(conn, "audio_diag_enabled", False):
+                logger.bind(tag=TAG).info(
+                    f"Jarvis audio diag: ASR started with {len(asr_audio_task)} {conn.audio_format} frames"
+                )
             total_start_time = time.monotonic()
 
             # 准备音频数据
@@ -172,6 +176,8 @@ class ASRProviderBase(ABC):
                 enqueue_asr_report(conn, enhanced_text, audio_snapshot)
                 # 使用自定义模块进行上报
                 await startToChat(conn, enhanced_text)
+            elif getattr(conn, "audio_diag_enabled", False):
+                logger.bind(tag=TAG).info("Jarvis audio diag: ASR produced empty text")
         except Exception as e:
             logger.bind(tag=TAG).error(f"处理语音停止失败: {e}")
             import traceback

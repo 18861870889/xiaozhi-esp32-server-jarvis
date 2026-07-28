@@ -1,3 +1,13 @@
+> [!IMPORTANT]
+> This is the maintained Xiaozhi Server fork for
+> [Harness House Jarvis](https://github.com/18861870889/this-is-javis-2). It
+> preserves the upstream voice pipeline while adding request-scoped Jarvis
+> identity forwarding and the authenticated, loopback-only Delivery Router M0
+> adapter. See
+> [`docs/JARVIS_DELIVERY_ROUTER_M0.md`](docs/JARVIS_DELIVERY_ROUTER_M0.md) for
+> the integration contract. Upstream remains
+> [`xinnan-tech/xiaozhi-esp32-server`](https://github.com/xinnan-tech/xiaozhi-esp32-server).
+
 [![Banners](docs/images/banner1.png)](https://github.com/xinnan-tech/xiaozhi-esp32-server)
 
 <h1 align="center">小智后端服务xiaozhi-esp32-server</h1>
